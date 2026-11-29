@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <string>
 
@@ -31,8 +32,8 @@ static constexpr uint32_t ALARM_AUDIO_CLAIM_ID = 100;
 static constexpr uint32_t MISSED_CATCHUP_SEC = 120;
 // Safety auto-stop after 10 minutes of continuous ringing.
 static constexpr uint32_t MAX_RING_MS = 10UL * 60UL * 1000UL;
-// Smooth software gain ramp duration (12 seconds, from 25% up to alarm_volume_pct).
-static constexpr uint32_t FADE_IN_MS = 12000UL;
+// Brief software gain ramp (1.5 seconds, from 25% up to alarm_volume_pct).
+static constexpr uint32_t FADE_IN_MS = 1500UL;
 
 enum class AlarmState : uint8_t {
   IDLE = 0,
@@ -60,7 +61,8 @@ struct AlarmStore {
   uint32_t version{ALARM_STORE_VERSION};
   uint8_t snooze_minutes{5};
   uint8_t alarm_volume_pct{80};   // software gain ceiling (10..100%), never mutates saved_volume
-  uint8_t reserved[2]{0, 0};
+  uint8_t alarm_sound_index{0};
+  uint8_t reserved[1]{0};
   AlarmEntry alarms[MAX_ALARMS]{};
 };
 
@@ -77,7 +79,9 @@ class AlarmClock : public Component, public tessera::Plugin {
 
   void set_time(time::RealTimeClock *t) { time_ = t; }
   void set_speaker(speaker::Speaker *s) { speaker_ = s; }
-  void set_alarm_sound(tessera::Sound s) { alarm_sound_ = s; }
+  void set_alarm_sound_option(int index, tessera::Sound sound) {
+    if (index >= 0 && index < 4) alarm_sounds_[index] = sound;
+  }
 
   // Alarm management API (local-first, persists immediately to NVS).
   // Pass id == 0 to auto-allocate a free slot; returns allocated/updated id or -1 on error.
@@ -111,6 +115,7 @@ class AlarmClock : public Component, public tessera::Plugin {
   // Settings helpers (persist into existing AlarmStore NVS record).
   void set_snooze_minutes(int minutes);
   void set_alarm_volume_pct(int pct);
+  void set_alarm_sound_index(int index);
 
   // State inspection (used by standby hook, popup, card auto-refresh, and HA sync).
   AlarmState state() const { return state_; }
@@ -146,7 +151,7 @@ class AlarmClock : public Component, public tessera::Plugin {
 
   time::RealTimeClock *time_{nullptr};
   speaker::Speaker *speaker_{nullptr};
-  tessera::Sound alarm_sound_{};
+  tessera::Sound alarm_sounds_[4]{};
 
   ESPPreferenceObject pref_;
   AlarmStore store_{};
