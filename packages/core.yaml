@@ -819,7 +819,9 @@ interval:
               if (runtime_tiles::doorbell_holds()) return false;
               if (id(va_plugin).busy() || id(va_plugin).current() != esphome::voice_assist::Phase::IDLE) return false;
               if (id(alarm_plugin).is_ringing()) return false;
-              return (millis() - id(last_touch_ms)) > (screen_settings::current.standby_seconds * 1000UL);
+              uint32_t timeout_ms = screen_settings::current.standby_seconds * 1000UL;
+              if (runtime_tiles::camera_visible() && timeout_ms < 40000UL) timeout_ms = 40000UL;
+              return (millis() - id(last_touch_ms)) > timeout_ms;
           then:
             - script.execute: dim_display
       - script.execute: back_to_page_1_when_due

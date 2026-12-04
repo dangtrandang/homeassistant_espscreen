@@ -13,6 +13,7 @@ services:
       HA_TOKEN_FILE: "/data/ha_token"
       ESPHOME_CONFIG: "/config"
       SCREEN_DATA: "/data"
+      SCREEN_CAMERA_URL: "http://180.93.36.132:8098"
     volumes:
       - ./data:/data
       - ./esphome:/config

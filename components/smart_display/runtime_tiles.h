@@ -1752,7 +1752,7 @@ inline std::string detail_state(const Tile &t){
   if(t.state=="cleaning")return tr(txt::ha_vacuum_cleaning);
   if(t.state=="paused")return tr(txt::ha_vacuum_paused);
   if(t.state=="returning")return tr(txt::ha_vacuum_returning);
-  if(t.state=="idle")return tr(txt::ha_vacuum_idle);
+  if(t.state=="idle")return "Nhàn rỗi";
   if(t.state=="error")return tr(txt::vacuum_check_robot);
   if(!t.available())return tr(txt::ha_unavailable);
   // A weather's condition is Home Assistant's key ("clear-night"), never a word: the screen says it in its own
@@ -8782,8 +8782,8 @@ inline void render_slot(size_t slot) {
   // A remote that runs an activity names it, as the Harmony hub does (firmware 0.22.0+); otherwise On or Off.
   else if (d == "remote" && t.state == "on" && !t.extra().activity.empty()) value = t.extra().activity;
   else if (t.runs()) value = t.running ? std::string(tr(txt::script_running)) : t.state == "off" ? std::string(tr(txt::ha_off)) : last_run_text(t.last_run);
-  else if (d == "camera") value = tr(t.state == "streaming" ? txt::camera_live : t.state == "recording" ? txt::camera_recording : txt::camera_tap_to_view);
-  else if (d == "image") value = tr(t.last_run ? txt::camera_tap_to_view : txt::camera_no_image_yet);
+  else if (d == "camera") value = t.state == "streaming" ? "Đang phát" : t.state == "recording" ? "Đang ghi" : "Chạm để xem";
+  else if (d == "image") value = t.last_run ? "Chạm để xem" : "Chưa có ảnh";
   else if (d == "binary_sensor" && (value == "on" || value == "off")) value = tile_controls::binary_state_text(t.device_class, value == "on");
   else if (d == "alarm_control_panel") value = alarm_status(t, false);
   else if (d == "lock") value = lock_status(t, false);
@@ -8791,6 +8791,7 @@ inline void render_slot(size_t slot) {
   else if (value == "off") value = tr(txt::ha_off);
   else if (value == "cleaning") value = tr(txt::ha_vacuum_cleaning);
   else if (value == "docked") value = tr(txt::ha_vacuum_docked);
+  else if (value == "idle") value = "Nhàn rỗi";
   // Home Assistant's word where the screen has none of its own (firmware 0.2.58+): a cover says Open, a washer Rinsing.
   // A favourite says what it plays and where (firmware 0.24.0+), never the player's state.
   else if (t.favorite()) value = favorite_line(t);

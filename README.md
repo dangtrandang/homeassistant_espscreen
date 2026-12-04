@@ -85,6 +85,12 @@ Bản tùy biến nâng cao của [MaxGramser/homeassistant_espscreen](https://g
       - **Plugin Tile (`plugin:alarm_clock.alarms`)**: đọc trực tiếp từ NVS/Engine 100% offline, tự thích ứng kích thước **`1×1`** (giờ gần nhất + số mốc còn lại), **`2×1`** (giờ gần nhất + lặp + tên), **`2×2`** (danh sách 4 báo thức sắp kêu gần nhất), chạm trực tiếp vào tile để mở ngay `AlarmManagerCard`. Có thể thêm vào Tessera Screen Manager bằng link GitHub `https://github.com/dangtrandang/homeassistant_espscreen/tree/main/tessera-plugins/alarm_clock`.
     - **Đồng bộ Home Assistant 2 chiều (Per-ID LWW + ACK + Snapshot)**: Cung cấp ESPHome API actions (`alarm_upsert`, `alarm_delete`, `alarm_toggle`, `alarm_sync_request`, `alarm_snooze`, `alarm_dismiss`) kèm cơ chế Last-Write-Wins theo từng `alarm_id` + tombstone xóa. ESP32 chỉ phát event `esphome.alarm_ack` (kèm `req_id` và `saved_alarm` thực tế) sau khi ghi NVS thành công, đồng thời đẩy `esphome.alarm_snapshot` mỗi khi thay đổi hoặc khi API kết nối lại.
 
+12. **Tích hợp xem Camera Home Assistant qua Cloud VPS (`packages/features/camera.yaml`)**:
+    - **Kích hoạt tính năng Camera cho Freenove 2.8" ESP32-S3 (8MB Octal PSRAM)**: Tích hợp gói `packages/features/camera.yaml` (`picture_fetch` chạy ở FreeRTOS task nền riêng) và chuyển `BOARD_ID` sang `wt32sc01plus` (ESP32-S3 + FT63X6, có mở khóa `camera` trong `boards.json`) để Tessera Screen Manager hiển thị mục **Cameras** trong Library mà vẫn giữ nguyên kích thước thực `320×240` và lưới `2×3` do firmware tự báo (`shape_of`).
+    - **Tải ảnh Snapshot xuyên VPS qua cổng `8098`**: Bổ sung biến môi trường `SCREEN_CAMERA_URL: "http://180.93.36.132:8098"` trong `docker-compose-tessera.yaml` (kèm mở TCP port `8098` trên `iptables`/CSF của VPS) để ESP32 tải trực tiếp ảnh BMP đã resize đúng `320×240` khi chạm vào tile Camera (làm mới mỗi `4s` ở chế độ toàn màn hình, không bật tải sẵn trên tile để tiết kiệm CPU/Wi-Fi).
+    - **Giữ sáng riêng 40 giây khi xem Camera (`packages/core.yaml`)**: Khi đang mở xem Camera toàn màn hình (`runtime_tiles::camera_visible()`), bộ đếm tắt màn hình tự nới lên tối đa **`40 giây`** (hết `40s` tự đóng camera và tắt màn); khi bấm thoát ra sớm sẽ lập tức quay lại thời gian chờ `standby_seconds` do người dùng tự cài (mặc định `5s`).
+    - **Việt hóa trạng thái Camera & `Idle` (`components/smart_display/runtime_tiles.h`)**: Hiển thị *"Chạm để xem"* / *"Đang phát"* / *"Đang ghi"* trên tile camera và *"Nhàn rỗi"* cho trạng thái `idle`.
+
 ---
 
 ## Cấu trúc thư mục quan trọng
@@ -102,7 +108,8 @@ Bản tùy biến nâng cao của [MaxGramser/homeassistant_espscreen](https://g
 | `components/smart_display/page_protocol.h` | Điều hướng trang xoay vòng vô hạn (`1 → 2 → 3 → 1`). |
 | `components/smart_display/settings_screen.h` | Giao diện cài đặt trực tiếp trên màn hình cảm ứng (đã mở giới hạn Standby từ `3s`, bước nhảy `1s`). |
 | `components/smart_display/screen_settings.h` | Cấu trúc lưu trữ cài đặt vào bộ nhớ Flash NVS (chấp nhận `standby_seconds >= 3`). |
-| `packages/core.yaml` | Cấu hình lõi LVGL, Font chữ, Entity đồng bộ với Home Assistant (`min_value: 3`, `step: 1`). |
+| `packages/core.yaml` | Cấu hình lõi LVGL, Font chữ, Entity đồng bộ với Home Assistant (`min_value: 3`, `step: 1`, giữ sáng `40s` khi mở xem Camera). |
+| `components/smart_display/runtime_tiles.h` | Lõi dựng giao diện Tile & Camera (đã Việt hóa trạng thái Camera *"Chạm để xem"* / *"Đang phát"* / *"Đang ghi"* và *"Nhàn rỗi"*). |
 
 ---
 

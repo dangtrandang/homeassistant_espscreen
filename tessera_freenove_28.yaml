@@ -9,8 +9,9 @@ substitutions:
   GITHUB_REF: "main"
   FONT_DIR: "https://raw.githubusercontent.com/MaxGramser/homeassistant_espscreen/${GITHUB_REF}/fonts"
 
-  # Đặt BOARD_ID là "cyd" để Tessera Screen Manager nhận diện đúng kích thước màn hình 2.8" (320x240 / 240x320)
-  BOARD_ID: "cyd"
+  # Đặt BOARD_ID là "wt32sc01plus" (ESP32-S3 + FT63X6, có bật camera trong boards.json) để Tessera Screen Manager
+  # cho phép thêm tile Camera; kích thước thật 320x240 và lưới 2x3 sẽ được firmware tự báo đè lên (shape_of)
+  BOARD_ID: "wt32sc01plus"
 
   # Thông số màn hình vật lý 2.8" ILI9341
   PANEL_W: "240"
@@ -165,6 +166,7 @@ packages:
   touch: !include .esphome/packages/da5e1664/packages/features/capacitive-touch.yaml
   backlight: !include .esphome/packages/da5e1664/packages/features/backlight.yaml
   self_test: !include .esphome/packages/da5e1664/packages/features/self-test.yaml
+  camera: !include .esphome/packages/da5e1664/packages/features/camera.yaml
   audio: !include .esphome/packages/da5e1664/packages/features/audio.yaml
   voice_assist: !include tessera-plugins/voice_assist/plugin.yaml
   alarm_clock: !include tessera-plugins/alarm_clock/plugin.yaml
