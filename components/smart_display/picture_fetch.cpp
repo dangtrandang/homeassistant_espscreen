@@ -25,7 +25,12 @@
 #include <sys/time.h>
 #include <unistd.h>
 #ifdef USE_ESP32
+#include <sdkconfig.h>
 #include <esp_heap_caps.h>
+#include <esp_rom_md5.h>
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+#include <esp32s3/rom/tjpgd.h>
+#endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "psram_task.h"
@@ -129,27 +134,175 @@ bool send_all(int fd, const std::string &text) {
   return true;
 }
 
+// ---- RFC 2617 HTTP Digest Auth + ESP32-S3 ROM TJpgDec for direct LAN ONVIF cameras ----
+#ifdef USE_ESP32
+static std::string md5_hex(const std::string &s) {
+  md5_context_t ctx;
+  esp_rom_md5_init(&ctx);
+  esp_rom_md5_update(&ctx, reinterpret_cast<const uint8_t *>(s.data()), s.size());
+  uint8_t digest[16];
+  esp_rom_md5_final(digest, &ctx);
+  static const char hex[] = "0123456789abcdef";
+  std::string out(32, '0');
+  for (int i = 0; i < 16; ++i) {
+    out[2 * i] = hex[digest[i] >> 4];
+    out[2 * i + 1] = hex[digest[i] & 0x0F];
+  }
+  return out;
+}
+static std::string digest_param(const std::string &hdr, const char *key) {
+  const size_t klen = std::strlen(key);
+  size_t pos = 0;
+  while (pos < hdr.size()) {
+    while (pos < hdr.size() && (hdr[pos] == ' ' || hdr[pos] == ',' || hdr[pos] == '\t')) ++pos;
+    if (pos + klen < hdr.size() && same_ignoring_case(hdr.data() + pos, key, klen) && hdr[pos + klen] == '=') {
+      size_t v = pos + klen + 1;
+      if (v < hdr.size() && hdr[v] == '"') {
+        ++v;
+        const size_t end = hdr.find('"', v);
+        return end == std::string::npos ? hdr.substr(v) : hdr.substr(v, end - v);
+      }
+      size_t end = v;
+      while (end < hdr.size() && hdr[end] != ',' && hdr[end] != ' ') ++end;
+      return hdr.substr(v, end - v);
+    }
+    const size_t next = hdr.find(',', pos);
+    if (next == std::string::npos) break;
+    pos = next + 1;
+  }
+  return {};
+}
+static std::string build_digest_auth(const std::string &user, const std::string &pass,
+                                     const std::string &uri, const std::string &www_auth) {
+  const std::string realm = digest_param(www_auth, "realm");
+  const std::string nonce = digest_param(www_auth, "nonce");
+  const std::string qop = digest_param(www_auth, "qop");
+  const std::string opaque = digest_param(www_auth, "opaque");
+  if (nonce.empty()) return {};
+  const std::string ha1 = md5_hex(user + ":" + realm + ":" + pass);
+  const std::string ha2 = md5_hex("GET:" + uri);
+  std::string hdr = "Digest username=\"" + user + "\", realm=\"" + realm + "\", nonce=\"" + nonce +
+                    "\", uri=\"" + uri + "\"";
+  if (qop.find("auth") != std::string::npos) {
+    char cnonce[16];
+    std::snprintf(cnonce, sizeof(cnonce), "%08x", static_cast<unsigned>(esphome::millis() ^ 0x5A3C96A5u));
+    const std::string nc = "00000001";
+    const std::string resp = md5_hex(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+    hdr += ", qop=auth, nc=" + nc + ", cnonce=\"" + std::string(cnonce) + "\", response=\"" + resp + "\"";
+  } else {
+    const std::string resp = md5_hex(ha1 + ":" + nonce + ":" + ha2);
+    hdr += ", response=\"" + resp + "\"";
+  }
+  if (!opaque.empty()) hdr += ", opaque=\"" + opaque + "\"";
+  return hdr;
+}
+#endif
+
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+struct RomJpegCtx {
+  const uint8_t *data;
+  size_t size;
+  size_t pos;
+  uint16_t *out;
+  int sw, sh;
+  int out_w, out_h;
+};
+static UINT rom_jpeg_in(JDEC *jd, BYTE *buff, UINT nbyte) {
+  auto *c = static_cast<RomJpegCtx *>(jd->device);
+  const size_t avail = c->size - c->pos;
+  const size_t take = nbyte < avail ? nbyte : avail;
+  if (buff && take) std::memcpy(buff, c->data + c->pos, take);
+  c->pos += take;
+  return static_cast<UINT>(take);
+}
+static UINT rom_jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
+  auto *c = static_cast<RomJpegCtx *>(jd->device);
+  const uint8_t *src = static_cast<const uint8_t *>(bitmap);
+  const int rw = rect->right - rect->left + 1;
+  if (c->sw == c->out_w && c->sh == c->out_h) {
+    for (int y = rect->top; y <= rect->bottom; ++y) {
+      if (y >= c->out_h) break;
+      const uint8_t *row = src + (y - rect->top) * rw * 3;
+      uint16_t *dst = c->out + y * c->out_w + rect->left;
+      const int xend = rect->right < c->out_w ? rect->right : (c->out_w - 1);
+      for (int x = rect->left; x <= xend; ++x, row += 3) {
+        *dst++ = rgb565(row[0], row[1], row[2]);
+      }
+    }
+  } else {
+    for (int y = rect->top; y <= rect->bottom; ++y) {
+      if (y >= c->sh) break;
+      const int dy = (y * c->out_h) / c->sh;
+      if (dy >= c->out_h) continue;
+      const uint8_t *row = src + (y - rect->top) * rw * 3;
+      uint16_t *dst = c->out + dy * c->out_w;
+      const int xend = rect->right < c->sw ? rect->right : (c->sw - 1);
+      for (int x = rect->left; x <= xend; ++x, row += 3) {
+        const int dx = (x * c->out_w) / c->sw;
+        if (dx < c->out_w) dst[dx] = rgb565(row[0], row[1], row[2]);
+      }
+    }
+  }
+  return 1;
+}
+static bool decode_rom_jpeg(Slot &slot, const uint8_t *data, size_t size) {
+  constexpr int MAX_W = 320, MAX_H = 240;
+  void *work = roomy::allocate(4096);
+  if (!work) return false;
+  RomJpegCtx ctx{data, size, 0, nullptr, 0, 0, 0, 0};
+  JDEC jdec;
+  if (jd_prepare(&jdec, rom_jpeg_in, work, 4096, &ctx) != JDR_OK || jdec.width == 0 || jdec.height == 0) {
+    roomy::release(work);
+    return false;
+  }
+  BYTE scale = 0;
+  while (scale < 3 && ((jdec.width >> (scale + 1)) >= MAX_W || (jdec.height >> (scale + 1)) >= MAX_H)) ++scale;
+  ctx.sw = static_cast<int>(jdec.width >> scale);
+  ctx.sh = static_cast<int>(jdec.height >> scale);
+  if (ctx.sw <= MAX_W && ctx.sh <= MAX_H) {
+    ctx.out_w = ctx.sw;
+    ctx.out_h = ctx.sh;
+  } else if (ctx.sw * MAX_H >= ctx.sh * MAX_W) {
+    ctx.out_w = MAX_W;
+    ctx.out_h = std::max(1, (ctx.sh * MAX_W) / ctx.sw);
+  } else {
+    ctx.out_h = MAX_H;
+    ctx.out_w = std::max(1, (ctx.sw * MAX_H) / ctx.sh);
+  }
+  const size_t needed = static_cast<size_t>(ctx.out_w) * ctx.out_h * 2;
+  if (slot.pixels && slot.bytes == needed && slot.dsc.header.stride == static_cast<uint32_t>(ctx.out_w) * 2) {
+    ctx.out = slot.pixels;
+  } else {
+    slot.fresh = static_cast<uint16_t *>(roomy::allocate(needed));
+    if (!slot.fresh) { roomy::release(work); return false; }
+    slot.fresh_bytes = needed;
+    slot.fresh_w = ctx.out_w;
+    slot.fresh_h = ctx.out_h;
+    slot.fresh_stride = ctx.out_w;
+    ctx.out = slot.fresh;
+  }
+  const JRESULT res = jd_decomp(&jdec, rom_jpeg_out, scale);
+  roomy::release(work);
+  return res == JDR_OK;
+}
+#endif
+
 // The whole download; `slot.ok`/`slot.cached` tell how it went.
 static void download(Slot &slot) {
   const Address a = split(slot.task_url);
   if (!a.ok) { ESP_LOGW(TAG, "%s: not a link: %s", slot.name, slot.task_url.c_str()); return; }
-  const int fd = connect_to(a, RECV_MS);
-  if (fd < 0) { ESP_LOGW(TAG, "%s: no connection to %s:%u", slot.name, a.host.c_str(), a.port); return; }
-  slot.connected_ms = esphome::millis() - slot.started;
-  // A P4 takes JPEG as well (picture_engine::JPEG); the app answers with the format the question named first.
-  std::string request = "GET " + a.path + " HTTP/1.1\r\nHost: " + a.host + ":" + std::to_string(a.port) +
-                        (picture_engine::JPEG ? "\r\nAccept: image/jpeg,image/bmp,*/*;q=0.8" : "\r\nAccept: image/bmp,*/*;q=0.8") +
-                        "\r\nConnection: close\r\n";
-  if (!slot.task_etag.empty()) request += "If-None-Match: " + slot.task_etag + "\r\n";
-  request += "\r\n";
-  if (!send_all(fd, request)) { ESP_LOGW(TAG, "%s: the request did not go out", slot.name); close(fd); return; }
-
   auto *chunk = static_cast<uint8_t *>(roomy::allocate(CHUNK));
-  if (!chunk) { ESP_LOGW(TAG, "%s: no memory for the download", slot.name); close(fd); return; }
-  roomy::Text head;
-  head.reserve(1024);
+  if (!chunk) { ESP_LOGW(TAG, "%s: no memory for the download", slot.name); return; }
+
+  std::string auth_hdr;
   Head answer;
-  size_t body = 0;
+  Gather jpeg;
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+  uint8_t *sw_buf = nullptr;
+  size_t sw_len = 0, sw_cap = 0;
+#endif
+  int kind = 0;
+  bool failed = false;
   Decoder decoder([&](int width, int height) -> uint16_t * {
     const size_t needed = static_cast<size_t>(width) * height * 2;
     // In place, the size on the glass (rows without the padding a JPEG's whole MCUs leave).
@@ -162,59 +315,136 @@ static void download(Slot &slot) {
     slot.fresh_stride = width;
     return slot.fresh;
   });
-  // A JPEG (a P4): gathered whole, then decoded at once in hardware (picture_engine::decode). 0 before the first byte
-  // of the body says which, 1 a BMP, 2 a JPEG.
-  Gather jpeg;
-  int kind = 0;
-  bool closed = false, failed = false;
-  while (!closed && !failed && !slot.cancel.load(std::memory_order_relaxed)) {
-    if (esphome::millis() - slot.started > WHOLE_MS) { ESP_LOGW(TAG, "%s: took too long", slot.name); failed = true; break; }
-    const auto n = recv(fd, chunk, CHUNK, 0);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      ESP_LOGW(TAG, "%s: the download stopped (%d)", slot.name, errno);
-      failed = true;
-      break;
-    }
-    if (n == 0) { closed = true; break; }
-    if (slot.received == 0) slot.first_ms = esphome::millis() - slot.started;
-    slot.received += static_cast<size_t>(n);
-    const uint8_t *data = chunk;
-    size_t size = static_cast<size_t>(n);
-    if (!answer.complete) {
-      head.append(reinterpret_cast<const char *>(data), size);
-      answer = parse_head(head.data(), head.size());
-      if (!answer.complete) {
-        if (head.size() > HEAD_MAX) { ESP_LOGW(TAG, "%s: no picture in the answer", slot.name); failed = true; }
-        continue;
-      }
-      slot.status = answer.status;
-      if (answer.status == 304) { slot.cached = true; slot.ok = true; break; }
-      if (answer.status != 200) { ESP_LOGW(TAG, "%s: HTTP %d", slot.name, answer.status); failed = true; break; }
-      slot.fresh_etag = answer.etag;
-      data = reinterpret_cast<const uint8_t *>(head.data()) + answer.length;
-      size = head.size() - answer.length;
-    }
-    body += size;
-    if (size && kind == 0) {
-      kind = picture_engine::JPEG && picture_jpeg::is_jpeg(data, size) ? 2 : 1;
-      if (kind == 2 && !jpeg.start(answer.has_length, answer.content_length, picture_engine::input)) {
-        ESP_LOGW(TAG, "%s: a JPEG of %u bytes this screen cannot take", slot.name, (unsigned) answer.content_length);
+
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const int fd = connect_to(a, RECV_MS);
+    if (fd < 0) { ESP_LOGW(TAG, "%s: no connection to %s:%u", slot.name, a.host.c_str(), a.port); failed = true; break; }
+    slot.connected_ms = esphome::millis() - slot.started;
+    const std::string host_hdr = a.port == 80 ? a.host : (a.host + ":" + std::to_string(a.port));
+    const bool accept_jpeg = picture_engine::JPEG || !a.user.empty();
+    std::string request = "GET " + a.path + " HTTP/1.1\r\nHost: " + host_hdr +
+                          (accept_jpeg ? "\r\nAccept: image/jpeg,image/bmp,*/*;q=0.8" : "\r\nAccept: image/bmp,*/*;q=0.8") +
+                          "\r\nConnection: close\r\n";
+    if (!auth_hdr.empty()) request += "Authorization: " + auth_hdr + "\r\n";
+    if (!slot.task_etag.empty() && a.user.empty()) request += "If-None-Match: " + slot.task_etag + "\r\n";
+    request += "\r\n";
+    if (!send_all(fd, request)) { ESP_LOGW(TAG, "%s: the request did not go out", slot.name); close(fd); failed = true; break; }
+
+    roomy::Text head;
+    head.reserve(1024);
+    answer = Head{};
+    size_t body = 0;
+    kind = 0;
+    bool closed = false, retry_auth = false;
+    failed = false;
+    while (!closed && !failed && !slot.cancel.load(std::memory_order_relaxed)) {
+      if (esphome::millis() - slot.started > WHOLE_MS) { ESP_LOGW(TAG, "%s: took too long", slot.name); failed = true; break; }
+      const auto n = recv(fd, chunk, CHUNK, 0);
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        ESP_LOGW(TAG, "%s: the download stopped (%d)", slot.name, errno);
         failed = true;
         break;
       }
+      if (n == 0) { closed = true; break; }
+      if (slot.received == 0) slot.first_ms = esphome::millis() - slot.started;
+      slot.received += static_cast<size_t>(n);
+      const uint8_t *data = chunk;
+      size_t size = static_cast<size_t>(n);
+      if (!answer.complete) {
+        head.append(reinterpret_cast<const char *>(data), size);
+        answer = parse_head(head.data(), head.size());
+        if (!answer.complete) {
+          if (head.size() > HEAD_MAX) { ESP_LOGW(TAG, "%s: no picture in the answer", slot.name); failed = true; }
+          continue;
+        }
+        slot.status = answer.status;
+        if (answer.status == 304) { slot.cached = true; slot.ok = true; break; }
+#ifdef USE_ESP32
+        if (attempt == 0 && answer.status == 401 && !a.user.empty() && !answer.www_auth.empty()) {
+          auth_hdr = build_digest_auth(a.user, a.pass, a.path, answer.www_auth);
+          if (!auth_hdr.empty()) { retry_auth = true; break; }
+        }
+#endif
+        if (answer.status != 200) { ESP_LOGW(TAG, "%s: HTTP %d", slot.name, answer.status); failed = true; break; }
+        slot.fresh_etag = answer.etag;
+        data = reinterpret_cast<const uint8_t *>(head.data()) + answer.length;
+        size = head.size() - answer.length;
+      }
+      body += size;
+      if (size && kind == 0) {
+        if (picture_engine::JPEG && a.user.empty() && picture_jpeg::is_jpeg(data, size)) {
+          kind = 2;
+          if (!jpeg.start(answer.has_length, answer.content_length, picture_engine::input)) {
+            ESP_LOGW(TAG, "%s: a JPEG of %u bytes this screen cannot take", slot.name, (unsigned) answer.content_length);
+            failed = true;
+            break;
+          }
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+        } else if (picture_jpeg::is_jpeg(data, size)) {
+          kind = 3;
+          constexpr size_t SW_JPEG_MAX = 512 * 1024;
+          if (answer.has_length && answer.content_length > SW_JPEG_MAX) {
+            ESP_LOGW(TAG, "%s: LAN JPEG too large (%u B)", slot.name, (unsigned) answer.content_length);
+            failed = true;
+            break;
+          }
+          if (sw_buf) { roomy::release(sw_buf); sw_buf = nullptr; }
+          sw_len = 0;
+          sw_cap = answer.has_length ? answer.content_length : (256 * 1024);
+          sw_buf = static_cast<uint8_t *>(roomy::allocate(sw_cap));
+          if (!sw_buf) {
+            ESP_LOGW(TAG, "%s: no PSRAM for LAN JPEG (%u B)", slot.name, (unsigned) sw_cap);
+            failed = true;
+            break;
+          }
+#endif
+        } else {
+          kind = 1;
+        }
+      }
+      if (kind == 2) {
+        jpeg.feed(data, size);
+        if (jpeg.done()) break;
+        continue;
+      }
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+      if (kind == 3) {
+        if (sw_len + size > sw_cap) {
+          if (sw_len + size > 512 * 1024) { failed = true; break; }
+          const size_t ncap = std::min<size_t>(512 * 1024, std::max(sw_cap * 2, sw_len + size));
+          auto *nbuf = static_cast<uint8_t *>(roomy::allocate(ncap));
+          if (!nbuf) { failed = true; break; }
+          if (sw_len) std::memcpy(nbuf, sw_buf, sw_len);
+          roomy::release(sw_buf);
+          sw_buf = nbuf;
+          sw_cap = ncap;
+        }
+        std::memcpy(sw_buf + sw_len, data, size);
+        sw_len += size;
+        if (answer.has_length && sw_len >= answer.content_length) break;
+        continue;
+      }
+#endif
+      if (size && !decoder.feed(data, size)) { ESP_LOGW(TAG, "%s: not a picture this screen shows", slot.name); failed = true; break; }
+      if (decoder.done() || (answer.has_length && body >= answer.content_length)) break;
     }
-    if (kind == 2) {
-      jpeg.feed(data, size);
-      if (jpeg.done()) break;
-      continue;
-    }
-    if (size && !decoder.feed(data, size)) { ESP_LOGW(TAG, "%s: not a picture this screen shows", slot.name); failed = true; break; }
-    if (decoder.done() || (answer.has_length && body >= answer.content_length)) break;
+    close(fd);
+    if (retry_auth) { slot.received = 0; continue; }
+    break;
   }
-  close(fd);
   roomy::release(chunk);
   slot.body_ms = slot.decoded_ms = esphome::millis() - slot.started;
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+  if (kind == 3 && !slot.cached && !failed && sw_buf && sw_len > 0) {
+    if (decode_rom_jpeg(slot, sw_buf, sw_len)) {
+      slot.decoded_ms = esphome::millis() - slot.started;
+      slot.ok = true;
+    } else {
+      ESP_LOGW(TAG, "%s: LAN JPEG decode failed (%u B)", slot.name, (unsigned) sw_len);
+    }
+  } else
+#endif
   if (kind == 2 && !slot.cached && !failed && jpeg.done()) {
     // The whole JPEG: decoded into a buffer of its own, which tick() swaps in as it does a BMP of a new size.
     picture_engine::Still still;
@@ -251,6 +481,9 @@ static void download(Slot &slot) {
     ESP_LOGW(TAG, "%s: the picture ended early (%d of %d rows)", slot.name, decoder.rows(), decoder.bmp().height);
   }
   if (jpeg.buffer) roomy::release(jpeg.buffer);
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+  if (sw_buf) roomy::release(sw_buf);
+#endif
 }
 
 static void task_main(void *arg) {

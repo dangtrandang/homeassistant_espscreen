@@ -12223,10 +12223,32 @@ inline void live_tick() {
   });
 }
 
+// Direct LAN ONVIF snapshot routing for local Imou cameras (0.3s load, 2s refresh, auto-fallback to VPS/HA).
+inline std::string camera_tag();
+inline bool camera_lan_tried = false;
+inline std::string lan_camera_url(const std::string &entity) {
+  if (entity.find("cb72") != std::string::npos)
+    return "http://admin:meocon0301@192.168.1.172/onvifsnapshot/media_service/snapshot?channel=1&subtype=1";
+  if (entity.find("d0a9") != std::string::npos)
+    return "http://admin:meocon0301@192.168.1.25/onvifsnapshot/media_service/snapshot?channel=1&subtype=1";
+  if (entity.find("8l0a784paz68") != std::string::npos)
+    return "http://admin:meocon0301@192.168.1.119/onvifsnapshot/media_service/snapshot?channel=1&subtype=1";
+  return {};
+}
+
 // Asks ESP Screen Manager for the full view's picture (app 0.2.66+ answers with op "camera"): a camera, a map tile
 // opened over the glass (firmware 0.21.0+), the screensaver's picture (firmware 0.29.0+); or, with a `size`, a media
 // card's cover (firmware 0.2.64+) of that side with rounded corners over `background`. One question (picture_question.h).
 inline void camera_request(const std::string &entity, int size, uint32_t background) {
+  if (size == 0 && !saver_camera && camera_map_index < 0 && !camera_lan_tried) {
+    const std::string lan_url = lan_camera_url(entity);
+    if (!lan_url.empty()) {
+      camera_lan_tried = true;
+      loader.answer(camera_tag(), lan_url, esphome::millis());
+      ESP_LOGI("camera", "direct LAN snapshot for %s (2s)", entity.c_str());
+      return;
+    }
+  }
   if (inbox.empty()) return;
   using picture_question::Fit;
   picture_question::Question q;
@@ -12535,6 +12557,8 @@ inline void camera_open(const std::string &entity, const std::string &name, int 
   map_focus = focus;
   map_pinned = !focus.empty();
   camera.open(entity);
+  camera_lan_tried = false;
+  if (map_index < 0 && !saver_camera && !lan_camera_url(entity).empty()) camera.every = 2000;
   camera_opened_at = esphome::millis();
   // The lowest internal RAM from here to its first picture (said with it): the page's streams end and the view's starts.
   camera_ram_watched = live_view::available() && camera_ram_watch();
@@ -12632,6 +12656,7 @@ inline void camera_open(const std::string &entity, const std::string &name, int 
   ESP_LOGI("camera", "open %s", entity.c_str());
   // Asked for now rather than on the next tick (firmware 0.2.73+): the answer is most of the wait.
   pictures_round();
+  if (camera_lan_tried) pictures_round();  // start LAN download immediately in 0ms
 }
 
 // ---- The governor (pressure.h, docs/PLATFORM_PLAN.md 4.10): what a busy screen gives up first ----

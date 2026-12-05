@@ -40,9 +40,9 @@
 
 namespace picture_fetch {
 
-// ---- the link: http://host[:port]/path, nothing else (plain HTTP on the LAN, as the add-on serves it) ----
+// ---- the link: http://[user:pass@]host[:port]/path (plain HTTP on the LAN) ----
 struct Address {
-  std::string host, path;
+  std::string host, path, user, pass;
   uint16_t port = 80;
   bool ok = false;
 };
@@ -54,6 +54,18 @@ inline Address split(const std::string &url) {
   const size_t slash = url.find('/', start);
   std::string authority = url.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
   a.path = slash == std::string::npos ? "/" : url.substr(slash);
+  const size_t at = authority.rfind('@');
+  if (at != std::string::npos) {
+    const std::string userinfo = authority.substr(0, at);
+    authority = authority.substr(at + 1);
+    const size_t ucolon = userinfo.find(':');
+    if (ucolon != std::string::npos) {
+      a.user = userinfo.substr(0, ucolon);
+      a.pass = userinfo.substr(ucolon + 1);
+    } else {
+      a.user = userinfo;
+    }
+  }
   const size_t colon = authority.rfind(':');
   if (colon != std::string::npos) {
     const std::string digits = authority.substr(colon + 1);
@@ -80,6 +92,7 @@ struct Head {
   bool has_length = false;
   size_t content_length = 0;
   std::string etag;
+  std::string www_auth;
   bool audio = false;  // Content-Type audio/... (a live camera's sound between its pictures, live_view.h)
   // X-Picture: still, a live camera's picture from before its stream came (its still while WebRTC starts): the screen
   // shows it with the loader in its corner (live_view.h, "Until it is live"). Without it a picture is live.
@@ -148,6 +161,8 @@ inline Head parse_head(const char *data, size_t size) {
           if (digits) { h.has_length = true; h.content_length = n; }
         } else if (colon == 4 && same_ignoring_case(line, "etag", 4)) {
           h.etag.assign(line + v, ve - v);
+        } else if (colon == 16 && same_ignoring_case(line, "www-authenticate", 16)) {
+          h.www_auth.assign(line + v, ve - v);
         } else if (colon == 12 && same_ignoring_case(line, "content-type", 12)) {
           h.audio = ve - v >= 6 && same_ignoring_case(line + v, "audio/", 6);
         } else if (colon == 9 && same_ignoring_case(line, "x-picture", 9)) {
