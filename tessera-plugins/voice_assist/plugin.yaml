@@ -10,22 +10,29 @@ micro_wake_word:
     channels: 0
   stop_after_detection: false
   vad:
-    probability_cutoff: 35%
+    probability_cutoff: 50%
   models:
     - model: okay_nabu
       id: va_okay_nabu
-      probability_cutoff: 86%
-      sliding_window_size: 5
+      probability_cutoff: 97%
+      sliding_window_size: 6
     - model: hey_jarvis
       id: va_hey_jarvis
-      probability_cutoff: 86%
-      sliding_window_size: 5
+      probability_cutoff: 97%
+      sliding_window_size: 6
     - model: hey_mycroft
       id: va_hey_mycroft
-      probability_cutoff: 85%
-      sliding_window_size: 5
+      probability_cutoff: 95%
+      sliding_window_size: 6
   on_wake_word_detected:
     - lambda: 'id(va_plugin).on_wake();'
+    - if:
+        condition:
+          switch.is_on: va_wake_sound
+        then:
+          - delay: 850ms
+        else:
+          - delay: 150ms
     - voice_assistant.start:
         wake_word: !lambda return wake_word;
 
@@ -41,7 +48,7 @@ voice_assistant:
   use_wake_word: false
   noise_suppression_level: 1
   auto_gain: 31dBFS
-  volume_multiplier: 2.0
+  volume_multiplier: 1.0
   # The wake word and a session go through the screen's audio owner (plugin API 0.19): listen() and session() claim the
   # microphone and the speaker as the voice, and a doorbell's ring takes them (components/voice_assist).
   on_client_connected:
@@ -54,6 +61,8 @@ voice_assistant:
     - lambda: 'id(va_assistant)->request_stop();'
   on_listening:
     - lambda: 'id(va_plugin).wake_screen(); id(va_plugin).session(true); id(va_plugin).phase(esphome::voice_assist::Phase::LISTENING);'
+  on_stt_vad_start:
+    - lambda: 'id(va_plugin).speech_started();'
   on_stt_vad_end:
     - lambda: 'id(va_plugin).phase(esphome::voice_assist::Phase::THINKING);'
   on_stt_end:
@@ -151,7 +160,7 @@ number:
     icon: mdi:tune-vertical
     optimistic: true
     restore_value: true
-    initial_value: 86
+    initial_value: 97
     min_value: 75
     max_value: 99
     step: 1

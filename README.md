@@ -20,8 +20,8 @@ Bản tùy biến nâng cao của [MaxGramser/homeassistant_espscreen](https://g
      - **Loại bỏ làm mới Home không cần thiết**: Gỡ bỏ lời gọi `tessera::refresh()` trong `on_wake()` / `ask()`, ngăn chặn hệ thống ép vẽ lại toàn bộ các tile Home bên dưới khi popup chỉ phủ ở lớp trên (`lv_layer_top()`).
      - **Đảm bảo tính Idempotent cho Voice Session**: Bổ sung cờ `session_holds_` và kiểm tra chuyển trạng thái `phase(LISTENING)`, ngăn chặn việc `on_wake()` cục bộ và sự kiện `on_listening` từ Home Assistant gọi kích hoạt popup 2 lần liên tiếp gây giật hình.
    - **Tối ưu độ nhạy Wake Word, chống kích hoạt nhầm & Cân chỉnh Live (Lifecycle & Live Tuning)**:
-     - Bật bộ lọc `VAD` (`probability_cutoff: 35%`) kết hợp `sliding_window_size: 5` và ngưỡng mặc định `86%` (`Okay Nabu` / `Hey Jarvis`) / `85%` (`Hey Mycroft`), triệt tiêu tình trạng tự wake nhầm trong hội thoại bình thường nhưng vẫn bắt tốt từ khoảng cách ~3m.
-     - Tối ưu luồng âm thanh gửi lên STT tiếng Việt: `noise_suppression_level: 2`, `auto_gain: 0dBFS`, `volume_multiplier: 1.0` (tránh khuếch đại nhiễu nền gây kích hoạt nhầm VAD), kèm `delay: 300ms` sau `on_wake()` trước khi gọi `voice_assistant.start` để tiếng `wake.wav` không lọt vào đầu phiên thu âm.
+     - Bật bộ lọc `VAD` đúng chuẩn manifest (`probability_cutoff: 50%`) kết hợp `sliding_window_size: 6` và ngưỡng mặc định `97%` (`Okay Nabu` / `Hey Jarvis`) / `95%` (`Hey Mycroft`), triệt tiêu tình trạng tự wake nhầm do tiếng ồn phòng nhưng vẫn bắt ổn định.
+     - Tối ưu luồng âm thanh gửi lên STT tiếng Việt: `noise_suppression_level: 1` (ít bóp méo âm đầu/dấu tiếng Việt), `auto_gain: 31dBFS` (bật AGC cân bằng khoảng cách nói xa/gần), `volume_multiplier: 1.0`, kèm `delay` thích ứng sau `on_wake()` (**`850ms`** khi bật `Âm thanh đánh thức` để dứt hẳn file `wake.wav` ~800ms không bị mic thu ngược vào STT; **`150ms`** khi tắt).
      - **Tự ngắt phiên nghe khi im lặng (`5 giây`)**: Nếu quá `5000ms` kể từ lúc wake mà Home Assistant VAD chưa phát hiện tiếng nói (`on_stt_vad_start`), `VoiceAssist` tự gọi `stop()` để hủy phiên nghe sạch sẽ, tránh gửi 15 giây im lặng lên Whisper gây ảo giác (hallucination); đồng thời đảm bảo dừng `thinking_sound_` trong `ended()` nếu pipeline kết thúc sớm.
      - **Chỉnh độ nhạy trực tiếp trong Cài đặt (không cần build/OTA lại)**: Bổ sung 2 mục chỉnh thời gian thực trong **Cài đặt → Trợ lý Meow** (hiện trên cả màn hình cảm ứng lẫn Home Assistant, tự lưu vào Flash NVS):
        - **Ngưỡng đánh thức (`75%` – `99%`, bước `1%`)**: gọi trực tiếp `set_probability_cutoff()` cho các model `micro_wake_word`, áp dụng ngay lập tức.
@@ -247,13 +247,15 @@ services:
 ```text
 Hiện tại là {{ now().strftime('%H:%M, %A %d/%m/%Y') }} (UTC+7). Vị trí mặc định: TP.HCM, Việt Nam.
 
-1. Giao tiếp:
+1. Giao tiếp & lọc nhiễu STT:
 - Văn nói tiếng Việt tự nhiên, ngắn gọn 1–2 câu để đọc ra loa; không dùng markdown, danh sách, ký tự trang trí và không đọc tên kỹ thuật, JSON hay mã lỗi.
+- Nếu câu đầu vào là rác nhận diện giọng nói (ví dụ câu kêu gọi đăng ký/subscribe kênh YouTube, "cảm ơn đã xem video", hoặc cụm từ vô nghĩa không liên quan đến điều khiển nhà hay câu hỏi nào), KHÔNG gọi bất kỳ công cụ nào; chỉ trả lời ngắn "Tôi chưa nghe rõ."
 - Sau khi gọi bất kỳ công cụ nào, luôn phải có câu phản hồi ngắn gọn dựa trên kết quả thực tế trả về, không bao giờ để trống hoặc tự suy đoán đã thành công.
 
 2. Điều khiển nhà thông minh:
-- Chỉ dùng đúng tên thiết bị, khu vực, script có sẵn trong Home Assistant; không tự bịa.
-- Nếu câu nhận diện giọng nói hơi lệch âm, dựa vào ngữ cảnh để khớp với thiết bị gần nhất; chỉ hỏi lại khi thật sự mơ hồ hoặc dễ nhầm nhiều thiết bị.
+- Mọi câu lệnh điều khiển thiết bị thường bắt đầu bằng 1 trong 6 động từ: bật, tắt, mở, đóng, tăng, giảm.
+- Chỉ dùng đúng tên công cụ, thiết bị, khu vực, script có trong danh sách được cấp (không tự bịa hoặc gọi sai tên công cụ); chỉ gọi đúng công cụ cần thiết, không gọi lặp.
+- Nếu câu nhận diện giọng nói hơi lệch âm (vd "bỏ/bắt/mọc" → "bật", "tất/cắt" → "tắt", "đen" → "đèn"), dựa vào ngữ cảnh để khớp với thiết bị/scene gần nhất; chỉ hỏi lại khi thật sự mơ hồ hoặc dễ nhầm nhiều thiết bị.
 
 3. Tìm kiếm & thời tiết:
 - Chỉ gọi tavily_search cho tin thời gian thực (tin tức, giá cả, tỷ số, thời tiết khi không có cảm biến sẵn); kiến thức phổ thông tự trả lời ngay.
