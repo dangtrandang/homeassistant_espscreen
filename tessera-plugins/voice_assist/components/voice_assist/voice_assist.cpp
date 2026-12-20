@@ -20,6 +20,10 @@ static constexpr uint32_t REPLY_SHOWN_MS = 20000;
 // How long the popup stays after the answer was spoken or a failure, to read it again (its close key or a tap closes it
 // sooner), and after a question that came to nothing (nothing heard, "never mind").
 static constexpr uint32_t POPUP_AFTER_MS = 30000, POPUP_EMPTY_MS = 2000;
+// Stop listening if Home Assistant VAD does not detect speech within this window after STT_START.
+static constexpr uint32_t LISTEN_NO_SPEECH_TIMEOUT_MS = 8000;
+// Safety guard if Home Assistant never sends STT_START after wake/ask.
+static constexpr uint32_t PIPELINE_START_TIMEOUT_MS = 5000;
 // The pace of the words in the popup: about that of Home Assistant's voices (Piper, Home Assistant Cloud), in
 // characters a second. The whole answer shows once the speaker is done.
 static constexpr uint32_t SPOKEN_CHARS_PER_S = 32;
@@ -154,7 +158,7 @@ bool VoiceAssist::settings(tessera::SettingsPage &page) {
   }
   if (wake_cutoff_ != nullptr) {
     page.number("Ngưỡng đánh thức", 75, 99, 1, "%",
-                [this] { return wake_cutoff_->has_state() ? (int) std::lround(wake_cutoff_->state) : 86; },
+                [this] { return wake_cutoff_->has_state() ? (int) std::lround(wake_cutoff_->state) : 97; },
                 [this](int v) { wake_cutoff_->make_call().set_value((float) v).perform(); });
   }
   if (mic_gain_ != nullptr) {
@@ -206,6 +210,27 @@ void VoiceAssist::loop() {
   if (phase_ == Phase::IDLE && wake_wanted_ && !busy() && wake_holds_ && wake_word_ != nullptr && !wake_word_->is_running()) {
     wake_word_->start();
   }
+  if (phase_ == Phase::LISTENING && stt_ready_ && !speech_detected_ && listen_started_at_ != 0 &&
+      (int32_t) (now - listen_started_at_) >= (int32_t) LISTEN_NO_SPEECH_TIMEOUT_MS) {
+    ESP_LOGI("voice_assist", "No speech detected within %u ms after STT start, stopping session",
+             LISTEN_NO_SPEECH_TIMEOUT_MS);
+    listen_started_at_ = 0;
+    wake_started_at_ = 0;
+    stt_ready_ = false;
+    stop();
+    phase_ = Phase::IDLE;
+    tessera::refresh();
+    popup_update_();
+  } else if (phase_ == Phase::LISTENING && !stt_ready_ && wake_started_at_ != 0 &&
+             (int32_t) (now - wake_started_at_) >= (int32_t) PIPELINE_START_TIMEOUT_MS) {
+    ESP_LOGW("voice_assist", "STT did not start within %u ms after wake, stopping session", PIPELINE_START_TIMEOUT_MS);
+    listen_started_at_ = 0;
+    wake_started_at_ = 0;
+    stop();
+    phase_ = Phase::IDLE;
+    tessera::refresh();
+    popup_update_();
+  }
   if (popup_ != nullptr && !busy() && phase_ != Phase::LISTENING && !close_at_)
     close_at_ = now + (answer_.empty() && phase_ != Phase::FAILED ? POPUP_EMPTY_MS : POPUP_AFTER_MS);
   if (popup_ != nullptr && close_at_ && (int32_t) (now - close_at_) >= 0) {
@@ -220,6 +245,10 @@ void VoiceAssist::listening_() {
   tessera::wake(this);
   if (phase_ != Phase::LISTENING && is_on(wake_sound_on_)) sounds_.play(wake_sound_);
   phase_ = Phase::LISTENING;
+  wake_started_at_ = millis();
+  listen_started_at_ = 0;
+  stt_ready_ = false;
+  speech_detected_ = false;
   heard_.clear();
   answer_.clear();
   speak_asked_ = speak_from_ = close_at_ = 0;
@@ -297,6 +326,22 @@ void VoiceAssist::on_wake() {
   popup_update_();
 }
 
+void VoiceAssist::stt_started() {
+  wake_screen();
+  session(true);
+  if (phase_ != Phase::LISTENING) {
+    listening_();
+  }
+  stt_ready_ = true;
+  listen_started_at_ = millis();
+  tessera::refresh();
+  popup_update_();
+}
+
+void VoiceAssist::speech_started() {
+  speech_detected_ = true;
+}
+
 void VoiceAssist::phase(Phase p) {
   if (phase_ == p) {
     popup_update_();
@@ -341,6 +386,11 @@ void VoiceAssist::speaking(const std::string &url) {
 void VoiceAssist::ended() {
   // A question that came to nothing (nothing heard, "never mind") ends here; a spoken answer ends in loop(), once the
   // speaker is done with it, and a failure stays as it is.
+  if (sounds_.playing(thinking_sound_)) sounds_.stop();
+  listen_started_at_ = 0;
+  wake_started_at_ = 0;
+  stt_ready_ = false;
+  speech_detected_ = false;
   if (phase_ == Phase::LISTENING || phase_ == Phase::THINKING) {
     phase_ = Phase::IDLE;
     session(false);
@@ -352,6 +402,10 @@ void VoiceAssist::ended() {
 
 void VoiceAssist::failed(const std::string &code, const std::string &message) {
   ESP_LOGW("voice_assist", "Assist failed: %s (%s)", code.c_str(), message.c_str());
+  listen_started_at_ = 0;
+  wake_started_at_ = 0;
+  stt_ready_ = false;
+  speech_detected_ = false;
   answer_ = message.empty() ? code : message;
   answered_at_ = millis();
   phase_ = Phase::FAILED;
@@ -466,6 +520,10 @@ void VoiceAssist::ask() {
 }
 
 void VoiceAssist::stop() {
+  listen_started_at_ = 0;
+  wake_started_at_ = 0;
+  stt_ready_ = false;
+  speech_detected_ = false;
   if (busy()) assistant_->request_stop();
   session(false);
 }

@@ -30,7 +30,7 @@ micro_wake_word:
         condition:
           switch.is_on: va_wake_sound
         then:
-          - delay: 850ms
+          - delay: 350ms
         else:
           - delay: 150ms
     - voice_assistant.start:
@@ -60,7 +60,7 @@ voice_assistant:
   on_client_disconnected:
     - lambda: 'id(va_assistant)->request_stop();'
   on_listening:
-    - lambda: 'id(va_plugin).wake_screen(); id(va_plugin).session(true); id(va_plugin).phase(esphome::voice_assist::Phase::LISTENING);'
+    - lambda: 'id(va_plugin).stt_started();'
   on_stt_vad_start:
     - lambda: 'id(va_plugin).speech_started();'
   on_stt_vad_end:

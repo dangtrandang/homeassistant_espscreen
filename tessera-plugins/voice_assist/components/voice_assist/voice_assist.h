@@ -49,6 +49,8 @@ class VoiceAssist : public Component, public tessera::Plugin {
 
   // From plugin.yaml's triggers.
   void on_wake();
+  void stt_started();
+  void speech_started();
   void phase(Phase p);
   void heard(const std::string &text);
   void answer(const std::string &text);
@@ -123,6 +125,10 @@ class VoiceAssist : public Component, public tessera::Plugin {
   uint32_t speak_asked_{0};      // millis() when the answer went to the speaker, 0 for none
   uint32_t speak_from_{0};       // millis() when it began to be heard, 0 before
   uint32_t close_at_{0};         // millis() to close the popup at, 0 while it is busy
+  uint32_t wake_started_at_{0};
+  uint32_t listen_started_at_{0};
+  bool stt_ready_{false};
+  bool speech_detected_{false};
 
   Phase phase_{Phase::IDLE};
   std::string heard_, answer_;
